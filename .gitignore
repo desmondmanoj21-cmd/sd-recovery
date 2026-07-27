@@ -1,0 +1,61 @@
+# ---------------------------------------------------------------
+# Recovered media — keep your own footage out of a public repo.
+# These patterns are deliberately broad.
+# ---------------------------------------------------------------
+*.mp4
+*.mov
+*.m4v
+*.avi
+*.mts
+*.m2ts
+*.mkv
+*.insv
+*.lrv
+*.jpg
+*.jpeg
+*.png
+*.heic
+*.dng
+*.cr2
+*.cr3
+*.nef
+*.arw
+*.thm
+*.THM
+*.scr
+*.SCR
+
+# Common output folder names used by these tools
+recovered/
+recovered_videos/
+rebuilt/
+repaired/
+salvaged/
+forged/
+carved/
+found/
+previews/
+dji_proxies/
+exfat_recovered/
+ntfs_recovered/
+
+# Disk images — these can be enormous and hold everything on the card
+*.img
+*.dd
+*.raw
+*.dmg
+*.iso
+
+# Logs and scratch files
+*.log
+test_*.img
+expect_*.bin
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# macOS
+.DS_Store
