@@ -59,3 +59,17 @@ venv/
 
 # macOS
 .DS_Store
+
+# Recovered documents — carve.py can pull these off any drive
+*.pdf
+*.doc
+*.docx
+*.xls
+*.xlsx
+*.ppt
+*.pptx
+*.odt
+*.ods
+
+# carve.py's resume checkpoint, written into the output folder
+.carve_progress.json
