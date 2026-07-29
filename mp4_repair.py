@@ -328,8 +328,9 @@ def main():
     print("=" * 72)
     print(f"\nRepaired {repaired} of {len(files)} file(s).")
     if repaired:
+        here = os.path.dirname(os.path.abspath(__file__))
         print(f"\nCheck them with:")
-        print(f"    python3 ~/Downloads/validate_mp4.py {out_dir}")
+        print(f"    python3 {os.path.join(here, 'validate_mp4.py')} {out_dir}")
 
 
 if __name__ == "__main__":

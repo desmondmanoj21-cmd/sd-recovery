@@ -17,8 +17,15 @@ and recording date. Even where the frames are gone, that tells you exactly
 which videos were on the card and when they were shot.
 
 USAGE:
-    sudo python3 mp4_reconstruct.py /dev/rdisk6s1
-    sudo python3 mp4_reconstruct.py /dev/rdisk6s1 --rebuild ~/Downloads/rebuilt
+    sudo python3 mp4_reconstruct.py                  pick from a list
+    sudo python3 mp4_reconstruct.py /dev/rdisk6s1    name it directly
+    sudo python3 mp4_reconstruct.py 6s1 --rebuild ~/Downloads/rebuilt
+    python3 mp4_reconstruct.py --list-devices        show what's attached
+
+The 6 in these examples is only an example. Device numbers are handed out in
+the order things are attached, so yours will be different and can change when
+you reboot or replug the card. Run with no device, or --list-devices, to see
+the real ones.
 
 Read-only on the card.
 """
@@ -27,6 +34,42 @@ import sys
 import os
 import struct
 from datetime import datetime, timedelta
+
+
+# --- shared device selection ------------------------------------------------
+# device_select.py is expected to sit alongside this script. If the scripts
+# have been separated, fall back to requiring an explicit device path so this
+# tool still runs on its own.
+try:
+    from device_select import (resolve_device, print_device_table,
+                               add_device_arguments, DeviceError)
+except ImportError:                                    # pragma: no cover
+    class DeviceError(Exception):
+        pass
+
+    def add_device_arguments(argv=None):
+        argv = list(sys.argv[1:] if argv is None else argv)
+        return ([a for a in argv if not a.startswith("--")],
+                {"allow_system": False, "list_devices": False})
+
+    def print_device_table():
+        print("device_select.py is not in this folder, so attached devices "
+              "cannot be listed.\nKeep the scripts together, or name a device "
+              "explicitly.")
+
+    def resolve_device(argument=None, role="any", allow_system=False,
+                       prefer_raw=True, quiet=False):
+        if not argument:
+            raise DeviceError(
+                "No device given, and device_select.py is not in this folder "
+                "to offer a list.\n"
+                "Name one explicitly. Device numbers differ per machine and "
+                "change between\nreboots, so check yours first:\n"
+                "    diskutil list      (macOS)\n"
+                "    lsblk              (Linux)")
+        if not os.path.exists(argument):
+            raise DeviceError(f"{argument} does not exist.")
+        return argument
 
 SECTOR = 512
 SCAN_CHUNK = 32 * 1024 * 1024
@@ -261,7 +304,7 @@ def scan(reader):
     return sorted(set(ftyps)), sorted(set(moovs))
 
 
-def reconstruct(reader, ftyps, moovs, rebuild_dir=None):
+def reconstruct(reader, ftyps, moovs):
     ftyp_positions = sorted(p for p, _ in ftyps)
     results = []
 
@@ -336,16 +379,19 @@ def report(results):
         print(f"  {len(described)} index(es) describe real recordings, "
               f"{total/60:.0f} minutes of footage in total.\n")
 
-        print(f"  {'DURATION':>9}  {'RESOLUTION':<12} {'RECORDED':<17} STATUS")
-        print("  " + "-" * 62)
+        print(f"  {'DURATION':>9}  {'RESOLUTION':<12} {'CODEC':<8} "
+              f"{'RECORDED':<17} STATUS")
+        print("  " + "-" * 71)
         for r in sorted(described,
                         key=lambda x: x["info"]["duration"], reverse=True)[:25]:
             i = r["info"]
             m, s = divmod(int(i["duration"]), 60)
             res = f"{i['width']}x{i['height']}" if i["width"] else "unknown"
+            codec = ",".join(sorted(c for c in i["codecs"] if c)) or "?"
             when = i["created"].strftime("%Y-%m-%d %H:%M") if i["created"] else "unknown"
             status = "RECOVERABLE" if r["start"] is not None else "data gone"
-            print(f"  {m:>5}m{s:02d}s  {res:<12} {when:<17} {status}")
+            print(f"  {m:>5}m{s:02d}s  {res:<12} {codec[:8]:<8} "
+                  f"{when:<17} {status}")
         if len(described) > 25:
             print(f"  ... and {len(described) - 25} more")
 
@@ -407,19 +453,31 @@ def rebuild(reader, confirmed, out_dir):
 
 
 def main():
-    args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    if not args:
-        print(__doc__)
-        sys.exit(1)
+    args, options = add_device_arguments()
 
-    device = args[0]
+    if options["list_devices"]:
+        print_device_table()
+        return
+
+    if "--help" in sys.argv or "-h" in sys.argv:
+        print(__doc__)
+        return
+
     rebuild_dir = None
     for i, a in enumerate(sys.argv):
         if a == "--rebuild" and i + 1 < len(sys.argv):
             rebuild_dir = os.path.expanduser(sys.argv[i + 1])
 
-    if not os.path.exists(device):
-        print(f"Error: {device} does not exist.")
+    # The folder after --rebuild looks positional, so remove it before
+    # deciding which remaining argument names the device.
+    if rebuild_dir is not None:
+        args = [a for a in args if os.path.expanduser(a) != rebuild_dir]
+
+    try:
+        device = resolve_device(args[0] if args else None, role="any",
+                                allow_system=options["allow_system"])
+    except DeviceError as e:
+        print(f"Error: {e}")
         sys.exit(1)
 
     reader = AlignedReader(device)

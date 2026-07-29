@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-exfat_recover.py — exFAT file recovery (macOS/Linux)
+exfat_recover.py — exFAT file recovery: photos and video (macOS/Linux)
 
 Your SD card is exFAT (the standard format for SDXC cards over 32GB).
 exFAT stores files in "directory entry sets" — small records holding the
@@ -22,15 +22,37 @@ This tool does two things:
      exFAT entry-set checksum, so false positives are near zero.
 
 USAGE:
+    sudo python3 exfat_recover.py ~/Downloads/exfat_recovered
+        (no device named, so you get a list to pick from)
+
     sudo python3 exfat_recover.py /dev/rdisk6s1 ~/Downloads/exfat_recovered
+        (device named directly; 6s1 or disk6s1 work too)
+
+    python3 exfat_recover.py --list-devices
+        (just show what's attached)
+
+The 6 in these examples is only an example. Device numbers are handed out in
+the order things are attached, so yours will be different and can change when
+you reboot or replug the card. Run with no device, or --list-devices, to see
+the real ones.
 
 OPTIONS:
     --scan          Also sweep the whole volume for orphaned entries
                     (slow on a 128GB card, but finds the most)
     --all           Recover every file type, not just video/photo
     --deleted-only  Only recover files marked deleted
-    --min-size=N    Skip files under N megabytes (default 1)
+    --min-size=N    Skip files under N megabytes (default 0, i.e. keep
+                    everything). Raise it to cut noise when hunting for
+                    video; leave it alone when hunting for photographs,
+                    which are usually well under a megabyte.
     --list          Show what was found WITHOUT extracting anything
+    --carve         Ignore the filesystem entirely and hunt for raw file
+                    data — both video and photographs
+    --carve-video   Carve only video
+    --carve-images  Carve only photographs
+    --list-devices  Show attached devices and exit
+    --allow-system-disk
+                    Permit reading the disk this computer booted from
 
 Read-only. This never writes to the SD card.
 """
@@ -39,6 +61,42 @@ import sys
 import os
 import struct
 from datetime import datetime
+
+
+# --- shared device selection ------------------------------------------------
+# device_select.py is expected to sit alongside this script. If the scripts
+# have been separated, fall back to requiring an explicit device path so this
+# tool still runs on its own.
+try:
+    from device_select import (resolve_device, print_device_table,
+                               add_device_arguments, DeviceError)
+except ImportError:                                    # pragma: no cover
+    class DeviceError(Exception):
+        pass
+
+    def add_device_arguments(argv=None):
+        argv = list(sys.argv[1:] if argv is None else argv)
+        return ([a for a in argv if not a.startswith("--")],
+                {"allow_system": False, "list_devices": False})
+
+    def print_device_table():
+        print("device_select.py is not in this folder, so attached devices "
+              "cannot be listed.\nKeep the scripts together, or name a device "
+              "explicitly.")
+
+    def resolve_device(argument=None, role="any", allow_system=False,
+                       prefer_raw=True, quiet=False):
+        if not argument:
+            raise DeviceError(
+                "No device given, and device_select.py is not in this folder "
+                "to offer a list.\n"
+                "Name one explicitly. Device numbers differ per machine and "
+                "change between\nreboots, so check yours first:\n"
+                "    diskutil list      (macOS)\n"
+                "    lsblk              (Linux)")
+        if not os.path.exists(argument):
+            raise DeviceError(f"{argument} does not exist.")
+        return argument
 
 SECTOR = 512
 
@@ -193,10 +251,13 @@ class ExFATVolume:
 
         if boot[3:11] != b"EXFAT   ":
             # Try the backup VBR at sector 12
-            boot = self.reader.read_at(12 * SECTOR, 512)
-            if boot[3:11] != b"EXFAT   ":
-                raise ValueError("Not an exFAT volume (checked primary and backup boot sectors).")
-            print("Note: primary boot sector unreadable; using backup at sector 12.\n")
+            backup = self.reader.read_at(12 * SECTOR, 512)
+            if backup[3:11] == b"EXFAT   ":
+                boot = backup
+                print("Note: primary boot sector unreadable; "
+                      "using backup at sector 12.\n")
+            else:
+                raise ValueError(self._diagnose(boot))
 
         self.bytes_per_sector = 1 << boot[0x6C]
         self.sectors_per_cluster = 1 << boot[0x6D]
@@ -213,9 +274,59 @@ class ExFATVolume:
         self.fat_byte_offset = self.fat_offset * self.bytes_per_sector
         self.volume_bytes = self.volume_length * self.bytes_per_sector
 
+    @staticmethod
+    def _diagnose(boot):
+        """
+        Say what the volume actually IS, not just what it isn't.
+
+        Reporting "not an exFAT volume" and stopping sends people off
+        checking device names, when the real answer is usually that the drive
+        is formatted with something this tool doesn't read.
+        """
+        oem = boot[3:11] if len(boot) >= 11 else b""
+        signature = boot[0x1FE:0x200] if len(boot) >= 512 else b""
+
+        found = None
+        if oem == b"NTFS    ":
+            found = "NTFS"
+        elif len(boot) >= 512 and boot[0x52:0x57] == b"FAT32":
+            found = "FAT32"
+        elif len(boot) >= 512 and boot[0x36:0x3A] in (b"FAT1", b"FAT "):
+            found = "FAT16 or FAT12"
+        elif len(boot) >= 36 and boot[32:36] == b"NXSB":
+            found = "APFS"
+        elif oem[:3] == b"HFS":
+            found = "HFS+"
+
+        if found:
+            message = (
+                f"This volume is {found}, not exFAT, and this tool only reads "
+                f"exFAT.\n"
+                f"Nothing is wrong with the drive or the device name — the "
+                f"format simply isn't one this tool handles.")
+            if found.startswith("FAT"):
+                message += (
+                    "\n\nFAT32 and FAT16 are common on smaller USB sticks and "
+                    "older cards.\nFor those, PhotoRec (part of TestDisk, free "
+                    "and cross-platform) is the\ntool to reach for: it carves "
+                    "by file signature and handles FAT well.")
+            return message
+
+        if signature == b"\x55\xAA":
+            return (
+                "No exFAT boot record here, though this does look like a boot "
+                "sector.\nIf you named the whole disk, try the partition on it "
+                "instead (disk4 -> disk4s1),\nor run with --list-devices to see "
+                "both.")
+
+        return (
+            "No filesystem boot record found at all — this region looks blank "
+            "or overwritten.\nIf you named the whole disk, try its partition "
+            "instead, or --list-devices.\nfs_deepscan.py can also search the "
+            "rest of the drive for a filesystem elsewhere.")
+
     def cluster_offset(self, cluster):
         return self.heap_byte_offset + (cluster - 2) * self.cluster_size
-
     def valid_cluster(self, cluster):
         return 2 <= cluster < self.cluster_count + 2
 
@@ -382,8 +493,9 @@ def scan_volume(volume, results):
     # The exFAT header here covers only part of the partition, so stopping
     # at the declared volume length would skip a large region of the card.
     start = volume.heap_byte_offset
-    end = max(volume.volume_bytes, volume.reader.size)
-    end = min(end, volume.reader.size) if volume.reader.size else volume.volume_bytes
+    # Scan as far as the device actually goes. Where the device size is
+    # unknown, fall back to the length the filesystem claims.
+    end = volume.reader.size or volume.volume_bytes
 
     print("\nVolume scan: sweeping for orphaned directory entries...")
     print(f"  Range: {start / (1024**3):.1f} GB to {end / (1024**3):.1f} GB")
@@ -553,6 +665,185 @@ def carve_mp4(volume, output_dir, min_size):
     return saved
 
 
+# --- Raw image carving (independent of any filesystem structure) -----------
+#
+# The MP4 carver above only finds video. If the directory entries are gone,
+# a photograph has no other route home, so it needs the same treatment:
+# find the signature, work out the true length by walking the file's own
+# structure, and write out exactly that many bytes.
+#
+# Walking the structure matters. Cutting a fixed-size block around a
+# signature gives files that are truncated or padded with the next photo,
+# and JPEG in particular contains byte sequences that look like markers
+# inside its compressed data, so the walk has to understand byte stuffing.
+
+IMAGE_SCAN_WINDOW = 64 * 1024 * 1024      # most photos, including RAW, fit
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+
+def measure_jpeg(data):
+    """
+    Length of the JPEG beginning at data[0], or None if it isn't one.
+
+    Walks the segment structure rather than searching for the end marker,
+    because FF D9 occurs by chance inside compressed image data. Inside
+    entropy-coded data a real FF is stored as FF 00, so any other FF xx
+    ends the scan properly.
+    """
+    n = len(data)
+    if n < 4 or data[0] != 0xFF or data[1] != 0xD8 or data[2] != 0xFF:
+        return None
+
+    pos = 2
+    while pos < n - 1:
+        if data[pos] != 0xFF:
+            pos += 1
+            continue
+
+        marker = data[pos + 1]
+
+        if marker == 0x00 or marker == 0xFF:      # stuffed byte or fill
+            pos += 2
+            continue
+        if 0xD0 <= marker <= 0xD7:                # restart marker
+            pos += 2
+            continue
+        if marker == 0xD9:                        # EOI: the file ends here
+            return pos + 2
+        if marker == 0xD8:                        # another SOI: malformed
+            return None
+
+        if pos + 4 > n:
+            return None
+        seg_len = int.from_bytes(data[pos + 2:pos + 4], "big")
+        if seg_len < 2:
+            return None
+
+        if marker == 0xDA:                        # SOS: entropy data follows
+            pos += 2 + seg_len
+            while pos < n - 1:
+                if data[pos] == 0xFF:
+                    nxt = data[pos + 1]
+                    if nxt == 0x00 or (0xD0 <= nxt <= 0xD7):
+                        pos += 2
+                        continue
+                    break
+                pos += 1
+            continue
+
+        pos += 2 + seg_len
+
+    return None
+
+
+def measure_png(data):
+    """Length of the PNG at data[0] by walking its chunks to IEND."""
+    if not data.startswith(PNG_MAGIC):
+        return None
+
+    pos = len(PNG_MAGIC)
+    n = len(data)
+    while pos + 8 <= n:
+        length = int.from_bytes(data[pos:pos + 4], "big")
+        ctype = data[pos + 4:pos + 8]
+        if length > 0x7FFFFFFF:
+            return None
+        pos += 12 + length                        # len + type + data + CRC
+        if ctype == b"IEND":
+            return pos if pos <= n else None
+        if not ctype.isalpha():
+            return None
+    return None
+
+
+def carve_images(volume, output_dir, min_size):
+    """
+    Scan the raw device for photographs, ignoring the filesystem entirely.
+
+    This is the photo equivalent of carve_mp4: it works even when every
+    directory entry has been destroyed, which is the case where nothing
+    else in this toolkit can help.
+    """
+    reader = volume.reader
+    device_size = reader.size or volume.volume_bytes
+
+    print("\nRaw image carve: scanning the whole drive for photographs...")
+    print(f"  Range: 0 to {device_size / (1024**3):.1f} GB\n")
+
+    chunk_size = 32 * 1024 * 1024
+    offset = 0
+    carry = b""
+    carry_offset = 0
+    candidates = []
+
+    while offset < device_size:
+        chunk = reader.read_at(offset, min(chunk_size, device_size - offset))
+        if not chunk:
+            break
+
+        data = carry + chunk
+        data_start = carry_offset if carry else offset
+
+        for needle, kind in ((b"\xFF\xD8\xFF", "jpeg"), (PNG_MAGIC, "png")):
+            pos = 0
+            while True:
+                idx = data.find(needle, pos)
+                if idx == -1:
+                    break
+                pos = idx + 1
+                candidates.append((data_start + idx, kind))
+
+        carry = data[-16:]
+        carry_offset = offset + len(chunk) - 16
+        offset += len(chunk)
+
+        print(f"  {offset / (1024**3):.1f} / {device_size / (1024**3):.1f} GB — "
+              f"{len(candidates)} candidate(s)", end="\r", flush=True)
+
+    candidates.sort()
+    print(f"\n\n  Found {len(candidates)} image signature(s). Measuring each...\n")
+
+    if not candidates:
+        print("  No photographs found anywhere on the drive.")
+        return 0
+
+    os.makedirs(output_dir, exist_ok=True)
+    saved = 0
+    skipped = 0
+    consumed_to = -1                 # end of the last image written out
+
+    for start, kind in candidates:
+        # A signature inside a file already carved is part of that file —
+        # a thumbnail embedded in a photo's EXIF, most commonly.
+        if start < consumed_to:
+            continue
+
+        window = reader.read_at(start, min(IMAGE_SCAN_WINDOW,
+                                           device_size - start))
+        if not window:
+            continue
+
+        length = measure_jpeg(window) if kind == "jpeg" else measure_png(window)
+        if not length or length < min_size:
+            skipped += 1
+            continue
+
+        saved += 1
+        consumed_to = start + length
+        ext = "jpg" if kind == "jpeg" else "png"
+        out_path = os.path.join(output_dir, f"carved_{saved:04d}.{ext}")
+
+        with open(out_path, "wb") as out:
+            out.write(window[:length])
+
+        print(f"  ✅ {os.path.basename(out_path)}  "
+              f"({length / 1024:,.0f} KB)")
+
+    print(f"\n  Carved {saved} image(s); skipped {skipped} "
+          f"partial or unreadable signature(s).")
+    return saved
+
+
 def extract_file(volume, info, out_path):
     """Write a file's data out by resolving its clusters."""
     size = info["size"]
@@ -594,7 +885,7 @@ def safe_name(name):
     return cleaned.strip() or "unnamed"
 
 
-def summarize_findings(results, vol):
+def summarize_findings(results):
     """Print a breakdown of what was found, so we can see what's on the card."""
     from collections import Counter
 
@@ -673,19 +964,55 @@ def capacity_check(vol):
         print("    ✅ These agree — the filesystem geometry looks consistent.")
 
 
+def looks_like_device_token(token):
+    """
+    True if this positional argument names a device rather than a folder.
+
+    This tool takes both a device and an output folder, and the device is now
+    optional, so the two have to be told apart rather than assuming the first
+    one is the device. Something is a device if it is:
+
+      - under /dev/                       e.g. /dev/rdisk6s1
+      - a bare identifier                 e.g. disk6s1, 6s1, 6
+      - an existing thing that is not a directory, which covers device nodes
+        in unusual places and disk image files (useful for testing against a
+        dd image rather than the card itself)
+
+    Everything else is the output folder, which typically does not exist yet.
+    """
+    import re
+    if token.startswith("/dev/"):
+        return True
+    if re.fullmatch(r"(r?disk)?\d+(s\d+)?", token):
+        return True
+    expanded = os.path.expanduser(token)
+    return os.path.exists(expanded) and not os.path.isdir(expanded)
+
+
 def main():
-    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    args, options = add_device_arguments()
     flags = {a for a in sys.argv[1:] if a.startswith("--")}
 
-    if len(args) < 1:
+    if options["list_devices"]:
+        print_device_table()
+        return
+
+    if "--help" in flags or "-h" in sys.argv:
         print(__doc__)
-        sys.exit(1)
+        return
 
-    device_path = args[0]
-    output_dir = os.path.expanduser(args[1]) if len(args) > 1 else None
+    device_token = None
+    output_dir = None
+    for arg in args:
+        if device_token is None and looks_like_device_token(arg):
+            device_token = arg
+        elif output_dir is None:
+            output_dir = os.path.expanduser(arg)
 
+    carve_video_only = "--carve-video" in flags
+    carve_images_only = "--carve-images" in flags
     do_scan = "--scan" in flags
-    do_carve = "--carve" in flags
+    do_carve = ("--carve" in flags or carve_video_only or carve_images_only)
     media_only = "--all" not in flags
     deleted_only = "--deleted-only" in flags
     list_only = "--list" in flags
@@ -694,7 +1021,7 @@ def main():
         print("Error: you must give an output folder (or use --list).")
         sys.exit(1)
 
-    min_size_mb = 1.0
+    min_size_mb = 0.0
     for f in flags:
         if f.startswith("--min-size"):
             try:
@@ -703,8 +1030,11 @@ def main():
                 pass
     min_size = int(min_size_mb * 1024 * 1024)
 
-    if not os.path.exists(device_path):
-        print(f"Error: {device_path} does not exist.")
+    try:
+        device_path = resolve_device(device_token, role="partition",
+                                     allow_system=options["allow_system"])
+    except DeviceError as e:
+        print(f"Error: {e}")
         sys.exit(1)
 
     try:
@@ -728,12 +1058,15 @@ def main():
     print(f"  Found {len(results)} file entr(ies) in the directory tree.")
 
     capacity_check(vol)
-    summarize_findings(results, vol)
+    summarize_findings(results)
 
     if do_scan:
         scan_volume(vol, results)
 
-    # Deduplicate on (name, first cluster, size)
+    # Deduplicate on (name, first cluster, size). The directory walk runs
+    # first, so a real path is already stored by the time the volume scan
+    # offers the same file as "(orphaned)" — and a real path is the better
+    # record, so only an existing orphan gets replaced.
     unique = {}
     for info in results:
         key = (info["name"], info["first_cluster"], info["size"])
@@ -762,14 +1095,18 @@ def main():
             print("Error: --carve needs an output folder.")
             vol.close()
             return
-        carve_mp4(vol, os.path.join(output_dir, "carved"), min_size)
+        carve_root = os.path.join(output_dir, "carved")
+        if not carve_images_only:
+            carve_mp4(vol, carve_root, min_size)
+        if not carve_video_only:
+            carve_images(vol, carve_root, max(min_size, 4096))
 
     if not filtered:
         print("No directory entries matched. Things to try:")
         print("  --all           include non-media file types")
         print("  --min-size=0    include small files")
         print("  --scan          sweep the whole card for orphaned entries")
-        print("  --carve         ignore the filesystem and hunt for raw MP4 data")
+        print("  --carve         ignore the filesystem and hunt for raw video and photos")
         vol.close()
         return
 
@@ -819,7 +1156,16 @@ def main():
 
     print("\n" + "=" * 62)
     print(f"Recovered {recovered} file(s) to: {output_dir}")
-    print("Try opening them in VLC first — it's far more tolerant than QuickTime.")
+
+    extensions = {os.path.splitext(i["name"])[1].lower() for i in filtered}
+    if extensions & {".mp4", ".mov", ".m4v", ".avi", ".mts", ".m2ts", ".lrv"}:
+        print("For the video, try VLC first — it is far more tolerant of")
+        print("damaged files than QuickTime.")
+    if extensions & {".jpg", ".jpeg", ".png", ".heic", ".dng", ".cr2",
+                     ".cr3", ".nef", ".arw", ".orf", ".rw2", ".gpr"}:
+        print("For the photographs, open them normally. Anything that will not")
+        print("open is worth a look with inspect_media.py, which reports what")
+        print("the file really is.")
     print("=" * 62)
 
     vol.close()

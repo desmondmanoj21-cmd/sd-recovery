@@ -179,7 +179,7 @@ def check_file(path):
 
 def print_result(r, verbose=True):
     icons = {"VALID": "✅", "PARTIAL": "⚠️ ", "MISMATCHED": "❌",
-             "NO INDEX": "❌", "NO CHUNK TABLE": "❌"}
+             "NO INDEX": "❌", "NO CHUNK TABLE": "❌", "ERROR": "❌"}
     icon = icons.get(r["status"], "  ")
 
     dur = ""
