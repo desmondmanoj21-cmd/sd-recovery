@@ -22,8 +22,7 @@ a single program.
 ## Setup — read this first
 
 Almost every problem people hit with these scripts is one of two things:
-running them from the wrong folder, or running an old copy. Both are avoided
-by following this section once.
+running them from the wrong folder. This section avoids that.
 
 ### 1. Get the files
 
@@ -59,35 +58,14 @@ You have to do this **every time you open a new Terminal window.** To check
 where you are at any point, run `pwd`. To confirm the scripts are there, run
 `ls` — you should see `fs_identify.py`, `device_select.py` and the rest.
 
-### 3. Keep exactly one copy
+### 3. Requirements
+
+Python 3.8 or newer. No third-party packages, no Xcode, nothing to compile.
+On macOS, Python 3 is already installed.
 
 Keep all the scripts together in one folder. They share `device_select.py`,
 which is what finds your card. A script separated from it still runs, but
 you'll have to name the device yourself every time.
-
-Just as important: **don't keep old copies of the toolkit lying around.** If
-you have two folders with these scripts in them, you will eventually run the
-wrong one and get behaviour that doesn't match these docs. If you end up with
-a spare, rename it so it can't be confused:
-
-```bash
-mv ~/sd-recovery-old ~/ARCHIVE-do-not-use-sd-recovery-old
-```
-
-To confirm the copy you're running is current, check that `fs_identify.py`
-lists four usage lines including `--list-devices`:
-
-```bash
-head -20 fs_identify.py
-```
-
-If it only shows one usage line, you're on an old copy — pull the latest with
-`git pull`, or re-download.
-
-### 4. Requirements
-
-Python 3.8 or newer. No third-party packages, no Xcode, nothing to compile.
-On macOS, Python 3 is already installed.
 
 Reading a raw disk device needs root, so the device-reading tools run under
 `sudo`. The tools that only touch files already on your computer
@@ -353,9 +331,8 @@ You're not in the toolkit folder. Run `cd ~/sd-recovery` and try again. This
 happens every time you open a new Terminal window.
 
 **`sudo python3 fs_identify.py` asks for a device instead of showing a menu**
-`device_select.py` isn't sitting next to the script, or you're running an old
-copy. Run `ls` to check both files are in the same folder, and `head -20
-fs_identify.py` to confirm the version.
+`device_select.py` isn't sitting next to the script. Run `ls` to check both
+files are in the same folder.
 
 **`command not found: git` or `command not found: gh`**
 `git` comes with Apple's Command Line Tools; macOS will offer to install them
