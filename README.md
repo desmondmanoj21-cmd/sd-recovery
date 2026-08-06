@@ -11,7 +11,92 @@ photographs. Each tool exists because the previous one hit a wall, so they're
 best understood as a sequence of increasingly stubborn approaches rather than
 a single program.
 
-### Two ways to recover, and which one you need
+**Everything here only ever reads from the card. Nothing writes to it.**
+
+> **Before you start:** stop using the card. Every write reduces what can
+> be recovered. Never save recovered files back onto the card you're
+> recovering from — write them to your computer's own drive.
+
+---
+
+## Setup — read this first
+
+Almost every problem people hit with these scripts is one of two things:
+running them from the wrong folder, or running an old copy. Both are avoided
+by following this section once.
+
+### 1. Get the files
+
+```bash
+cd ~
+git clone https://github.com/desmondmanoj21-cmd/sd-recovery.git
+```
+
+That creates a folder called `sd-recovery` in your home directory with every
+script inside it.
+
+If you'd rather not use git, use **Code → Download ZIP** on the GitHub page,
+then unzip it and move the resulting folder to your home directory.
+
+### 2. Go into the folder before running anything
+
+**This is the step that trips everyone up.** Every command in this README
+assumes your terminal is already inside the toolkit folder. Opening a fresh
+Terminal window puts you in your home directory, *not* in the toolkit, so the
+scripts won't be found:
+
+```
+python3: can't open file '/Users/you/fs_identify.py': [Errno 2] No such file or directory
+```
+
+That error means only one thing: you're in the wrong folder. Fix it with:
+
+```bash
+cd ~/sd-recovery
+```
+
+You have to do this **every time you open a new Terminal window.** To check
+where you are at any point, run `pwd`. To confirm the scripts are there, run
+`ls` — you should see `fs_identify.py`, `device_select.py` and the rest.
+
+### 3. Keep exactly one copy
+
+Keep all the scripts together in one folder. They share `device_select.py`,
+which is what finds your card. A script separated from it still runs, but
+you'll have to name the device yourself every time.
+
+Just as important: **don't keep old copies of the toolkit lying around.** If
+you have two folders with these scripts in them, you will eventually run the
+wrong one and get behaviour that doesn't match these docs. If you end up with
+a spare, rename it so it can't be confused:
+
+```bash
+mv ~/sd-recovery-old ~/ARCHIVE-do-not-use-sd-recovery-old
+```
+
+To confirm the copy you're running is current, check that `fs_identify.py`
+lists four usage lines including `--list-devices`:
+
+```bash
+head -20 fs_identify.py
+```
+
+If it only shows one usage line, you're on an old copy — pull the latest with
+`git pull`, or re-download.
+
+### 4. Requirements
+
+Python 3.8 or newer. No third-party packages, no Xcode, nothing to compile.
+On macOS, Python 3 is already installed.
+
+Reading a raw disk device needs root, so the device-reading tools run under
+`sudo`. The tools that only touch files already on your computer
+(`mp4_repair.py`, `validate_mp4.py`, `mp4_frames.py`, `inspect_media.py`) do
+not need `sudo`.
+
+---
+
+## Two ways to recover, and which one you need
 
 **Filesystem-aware** (`exfat_recover.py`) reads the drive's own records, so it
 returns **original filenames, folders, dates**, and can follow a file that was
@@ -27,22 +112,15 @@ live in the filesystem, not in the files, so everything comes back numbered.
 Run `fs_identify.py` first. If it says exFAT, start with `exfat_recover.py`.
 Anything else, go straight to `carve.py`.
 
-**Everything here only ever reads from the card. Nothing writes to it.**
+## Quick start
 
-> **Before you start:** stop using the card. Every write reduces what can
-> be recovered. Never save recovered files back onto the card you're
-> recovering from — write them to your computer's own drive.
+```bash
+cd ~/sd-recovery          # every session starts here
+sudo python3 fs_identify.py
+```
 
-## Requirements
-
-Python 3.8 or newer. No third-party packages. On macOS, Python 3 is
-already installed.
-
-Reading a raw disk device needs root, so these run under `sudo`.
-
-Keep the scripts together in one folder. They share `device_select.py`,
-which is what finds your card. A script separated from it still runs, but
-you'll have to name the device yourself every time.
+Pick your card from the list. That tells you what you're actually dealing
+with, and the rest follows from there.
 
 ## Finding your card
 
@@ -139,15 +217,6 @@ On macOS the tools prefer the **raw** device (`/dev/rdiskN`, note the
 leading `r`) automatically — it's substantially faster for the sequential
 reads these tools do.
 
-## Quick start
-
-```bash
-sudo python3 fs_identify.py
-```
-
-Pick your card from the list. That tells you what you're actually dealing
-with, and the rest follows from there.
-
 ## The tools
 
 ### Choosing what to work on
@@ -181,34 +250,11 @@ with, and the rest follows from there.
 | `mp4_frames.py` | Walks the frame chain to find the first byte of wrong data, and reports whether that point sits on a cluster boundary — the signature of a fragmented recording. |
 | `inspect_media.py` | Identifies what a single file really is. Useful for camera-specific formats: DJI's `.SCR` files look like video but are single JPEG stills. |
 
-## Recovering from a hard drive
-
-Hard drives are not exFAT, so the filesystem tools won't read them. Carve
-instead:
-
-```bash
-sudo python3 carve.py                              # pick the drive
-sudo python3 carve.py /dev/disk4 ~/recovered       # or name it
-sudo python3 carve.py 4 ~/recovered --only=documents
-```
-
-Three things worth knowing before you start:
-
-- **It takes hours.** Every byte gets read. A 4 TB drive at 150 MB/s is
-  roughly eight hours. Ctrl-C is safe and `--resume` picks up where it
-  stopped.
-- **Leave room for the output.** Carving can return more than you expect,
-  including files you deleted years ago. Write to a *different* drive with
-  plenty of space — never onto the drive you're recovering.
-- **SSDs are often unrecoverable.** When you delete a file on an SSD, TRIM
-  usually tells the drive to discard those blocks for real, within minutes.
-  If that has happened the data is physically gone and no tool can retrieve
-  it. Mechanical drives don't do this, which is why they recover far better.
-
 ## A typical run
 
-None of these name a device, so each one starts by asking which card to
-use. Add `/dev/rdisk6s1` (or just `6s1`) to any of them to skip the prompt.
+Every line assumes you have already run `cd ~/sd-recovery`. None of these
+name a device, so each one starts by asking which card to use. Add
+`/dev/rdisk6s1` (or just `6s1`) to any of them to skip the prompt.
 
 ```bash
 # 1. What is this thing?
@@ -239,6 +285,30 @@ them:
 ```bash
 sudo chown -R $(whoami) ~/Downloads/recovered
 ```
+
+## Recovering from a hard drive
+
+Hard drives are not exFAT, so the filesystem tools won't read them. Carve
+instead:
+
+```bash
+sudo python3 carve.py                              # pick the drive
+sudo python3 carve.py /dev/disk4 ~/recovered       # or name it
+sudo python3 carve.py 4 ~/recovered --only=documents
+```
+
+Three things worth knowing before you start:
+
+- **It takes hours.** Every byte gets read. A 4 TB drive at 150 MB/s is
+  roughly eight hours. Ctrl-C is safe and `--resume` picks up where it
+  stopped.
+- **Leave room for the output.** Carving can return more than you expect,
+  including files you deleted years ago. Write to a *different* drive with
+  plenty of space — never onto the drive you're recovering.
+- **SSDs are often unrecoverable.** When you delete a file on an SSD, TRIM
+  usually tells the drive to discard those blocks for real, within minutes.
+  If that has happened the data is physically gone and no tool can retrieve
+  it. Mechanical drives don't do this, which is why they recover far better.
 
 ## Useful flags
 
@@ -275,6 +345,28 @@ Available on every tool that reads a device:
 - `--cluster-size=N` — cluster size to test boundaries against (default
   131072, typical for a 128 GB exFAT card). `fs_identify.py` reports the
   real figure for your card.
+
+## Troubleshooting
+
+**`can't open file ... No such file or directory`**
+You're not in the toolkit folder. Run `cd ~/sd-recovery` and try again. This
+happens every time you open a new Terminal window.
+
+**`sudo python3 fs_identify.py` asks for a device instead of showing a menu**
+`device_select.py` isn't sitting next to the script, or you're running an old
+copy. Run `ls` to check both files are in the same folder, and `head -20
+fs_identify.py` to confirm the version.
+
+**`command not found: git` or `command not found: gh`**
+`git` comes with Apple's Command Line Tools; macOS will offer to install them
+the first time you run it. `gh` is a separate optional tool and isn't needed —
+use `git clone` or Download ZIP instead.
+
+**A URL pasted into Terminal gives `no such file or directory`**
+A URL on its own isn't a command. It needs `git clone` in front of it.
+
+**Permission denied reading the device**
+The device-reading tools need `sudo`. The file-only tools don't.
 
 ## Things worth knowing
 
