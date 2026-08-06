@@ -8,7 +8,15 @@ the actual boot sector and reports what's really there, plus checks
 backup boot sectors in case the primary one is damaged.
 
 USAGE:
-    sudo python3 fs_identify.py /dev/rdisk6s1
+    sudo python3 fs_identify.py                 pick from a list
+    sudo python3 fs_identify.py /dev/rdisk6s1   name it directly
+    sudo python3 fs_identify.py 6s1             shorthand works too
+    python3 fs_identify.py --list-devices       just show what's attached
+
+The 6 in these examples is only an example. Device numbers are handed out in
+the order things are attached, so yours will be different and can change when
+you reboot or replug the card. Run with no device, or --list-devices, to see
+the real ones.
 
 Read-only. Never writes to the device.
 """
@@ -16,6 +24,42 @@ Read-only. Never writes to the device.
 import sys
 import os
 import struct
+
+
+# --- shared device selection ------------------------------------------------
+# device_select.py is expected to sit alongside this script. If the scripts
+# have been separated, fall back to requiring an explicit device path so this
+# tool still runs on its own.
+try:
+    from device_select import (resolve_device, print_device_table,
+                               add_device_arguments, DeviceError)
+except ImportError:                                    # pragma: no cover
+    class DeviceError(Exception):
+        pass
+
+    def add_device_arguments(argv=None):
+        argv = list(sys.argv[1:] if argv is None else argv)
+        return ([a for a in argv if not a.startswith("--")],
+                {"allow_system": False, "list_devices": False})
+
+    def print_device_table():
+        print("device_select.py is not in this folder, so attached devices "
+              "cannot be listed.\nKeep the scripts together, or name a device "
+              "explicitly.")
+
+    def resolve_device(argument=None, role="any", allow_system=False,
+                       prefer_raw=True, quiet=False):
+        if not argument:
+            raise DeviceError(
+                "No device given, and device_select.py is not in this folder "
+                "to offer a list.\n"
+                "Name one explicitly. Device numbers differ per machine and "
+                "change between\nreboots, so check yours first:\n"
+                "    diskutil list      (macOS)\n"
+                "    lsblk              (Linux)")
+        if not os.path.exists(argument):
+            raise DeviceError(f"{argument} does not exist.")
+        return argument
 
 SECTOR = 512
 
@@ -145,13 +189,21 @@ def scan_for_structures(f, device_size):
 
 
 def main():
-    if len(sys.argv) != 2:
-        print(__doc__)
-        sys.exit(1)
+    args, options = add_device_arguments()
 
-    path = sys.argv[1]
-    if not os.path.exists(path):
-        print(f"Error: {path} does not exist.")
+    if options["list_devices"]:
+        print_device_table()
+        return
+
+    if "--help" in sys.argv or "-h" in sys.argv:
+        print(__doc__)
+        return
+
+    try:
+        path = resolve_device(args[0] if args else None, role="any",
+                              allow_system=options["allow_system"])
+    except DeviceError as e:
+        print(f"Error: {e}")
         sys.exit(1)
 
     with open(path, "rb") as f:
@@ -182,6 +234,7 @@ def main():
             print(f"    {k}: {v}")
 
         # --- NTFS backup boot sector lives at the last sector ---
+        name_last = None
         if device_size > SECTOR:
             last = read_at(f, device_size - SECTOR, 512)
             name_last, details_last = identify(last)
@@ -196,7 +249,7 @@ def main():
         print("VERDICT")
         print("=" * 62)
 
-        candidates = [n for n in (name, name12, locals().get("name_last"))
+        candidates = [n for n in (name, name12, name_last)
                       if n and n not in ("UNKNOWN", "UNREADABLE")]
         if candidates:
             print(f"  Filesystem appears to be: {candidates[0]}")
@@ -207,7 +260,8 @@ def main():
             print("  No valid boot sector found in any location.")
             print("  The filesystem headers are likely wiped or overwritten.")
 
-        print("\nSend this whole output back and I'll build the matching recovery tool.")
+        print("\nNext: exfat_recover.py reads an exFAT volume; fs_deepscan.py")
+        print("finds filesystems elsewhere on the card if this one is damaged.")
 
 
 if __name__ == "__main__":

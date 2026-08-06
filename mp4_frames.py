@@ -206,6 +206,15 @@ def analyse(path, cluster_size):
     if reason is None:
         result["verdict"] = "CLEAN"
         result["note"] = "the entire frame chain is consistent"
+    elif validated == 0:
+        # Nothing validated at all. The very first length field is wrong,
+        # so this isn't a recording that breaks partway through — the frame
+        # region does not start where the index says it does. Reporting this
+        # as fragmentation would be wrong, and would imply that the opening
+        # section is worth salvaging when there is no opening section.
+        result["verdict"] = "WRONG START"
+        result["note"] = ("no valid frame data at all — the frame region "
+                          "does not begin where the index says it does")
     else:
         offset_in_cluster = validated % cluster_size
         on_boundary = offset_in_cluster < 4096 or offset_in_cluster > cluster_size - 4096
@@ -229,7 +238,7 @@ def analyse(path, cluster_size):
     return result
 
 
-def print_result(r, cluster_size):
+def print_result(r):
     print(f"  {r['name']}")
 
     if r["status"] != "ANALYSED":
@@ -237,7 +246,8 @@ def print_result(r, cluster_size):
         print()
         return
 
-    icon = {"CLEAN": "✅", "FRAGMENTED": "⚠️ ", "CORRUPT": "❌"}[r["verdict"]]
+    icon = {"CLEAN": "✅", "FRAGMENTED": "⚠️ ", "CORRUPT": "❌",
+            "WRONG START": "❌"}.get(r["verdict"], "  ")
 
     print(f"    codec: {r['codec'] or 'unknown'}   "
           f"NAL length field: {r['nal_size']} bytes")
@@ -250,11 +260,15 @@ def print_result(r, cluster_size):
         print(f"    stopped because: {r['reason']}")
 
     if r["verdict"] == "FRAGMENTED":
-        good_seconds = None
         print()
         print(f"    This is recoverable in principle: the first "
               f"{r['validated'] / (1024*1024):,.1f} MB is correct,")
         print(f"    and the rest of the recording sits elsewhere on the card.")
+    elif r["verdict"] == "WRONG START":
+        print()
+        print("    Nothing here is salvageable as it stands. Either the index")
+        print("    was paired with the wrong file, or the frame region was")
+        print("    overwritten before this copy was made.")
     elif r["verdict"] == "CLEAN":
         print()
         print("    Frame data is internally consistent all the way through.")
@@ -302,7 +316,7 @@ def main():
             r = analyse(path, cluster_size)
         except Exception as e:
             r = {"name": os.path.basename(path), "status": f"ERROR: {e}"}
-        print_result(r, cluster_size)
+        print_result(r)
         v = r.get("verdict", r.get("status"))
         verdicts[v] = verdicts.get(v, 0) + 1
 

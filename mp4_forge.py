@@ -32,9 +32,16 @@ CONFIDENCE
   LOW    neither survives, but the frame region holds real-looking data
 
 USAGE
-    sudo python3 mp4_forge.py /dev/rdisk6s1
-    sudo python3 mp4_forge.py /dev/rdisk6s1 --build ~/Downloads/forged
-    sudo python3 mp4_forge.py /dev/rdisk6s1 --build ~/Downloads/forged --min-confidence=low
+    sudo python3 mp4_forge.py                     pick from a list
+    sudo python3 mp4_forge.py /dev/rdisk6s1       name it directly
+    sudo python3 mp4_forge.py 6s1 --build ~/Downloads/forged
+    sudo python3 mp4_forge.py 6s1 --build ~/Downloads/forged --min-confidence=low
+    python3 mp4_forge.py --list-devices           show what's attached
+
+The 6 in these examples is only an example. Device numbers are handed out in
+the order things are attached, so yours will be different and can change when
+you reboot or replug the card. Run with no device, or --list-devices, to see
+the real ones.
 
 Read-only on the card.
 """
@@ -43,6 +50,42 @@ import sys
 import os
 import struct
 from datetime import datetime, timedelta
+
+
+# --- shared device selection ------------------------------------------------
+# device_select.py is expected to sit alongside this script. If the scripts
+# have been separated, fall back to requiring an explicit device path so this
+# tool still runs on its own.
+try:
+    from device_select import (resolve_device, print_device_table,
+                               add_device_arguments, DeviceError)
+except ImportError:                                    # pragma: no cover
+    class DeviceError(Exception):
+        pass
+
+    def add_device_arguments(argv=None):
+        argv = list(sys.argv[1:] if argv is None else argv)
+        return ([a for a in argv if not a.startswith("--")],
+                {"allow_system": False, "list_devices": False})
+
+    def print_device_table():
+        print("device_select.py is not in this folder, so attached devices "
+              "cannot be listed.\nKeep the scripts together, or name a device "
+              "explicitly.")
+
+    def resolve_device(argument=None, role="any", allow_system=False,
+                       prefer_raw=True, quiet=False):
+        if not argument:
+            raise DeviceError(
+                "No device given, and device_select.py is not in this folder "
+                "to offer a list.\n"
+                "Name one explicitly. Device numbers differ per machine and "
+                "change between\nreboots, so check yours first:\n"
+                "    diskutil list      (macOS)\n"
+                "    lsblk              (Linux)")
+        if not os.path.exists(argument):
+            raise DeviceError(f"{argument} does not exist.")
+        return argument
 
 SECTOR = 512
 SCAN_CHUNK = 32 * 1024 * 1024
@@ -492,12 +535,16 @@ def build(reader, results, out_dir, min_confidence):
 
 
 def main():
-    args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    if not args:
-        print(__doc__)
-        sys.exit(1)
+    args, options = add_device_arguments()
 
-    device = args[0]
+    if options["list_devices"]:
+        print_device_table()
+        return
+
+    if "--help" in sys.argv or "-h" in sys.argv:
+        print(__doc__)
+        return
+
     out_dir = None
     min_conf = "medium"
 
@@ -507,8 +554,21 @@ def main():
         if a.startswith("--min-confidence="):
             min_conf = a.split("=", 1)[1]
 
-    if not os.path.exists(device):
-        print(f"Error: {device} does not exist.")
+    if min_conf.upper() not in ("HIGH", "MEDIUM", "LOW", "EMPTY"):
+        print(f"Error: --min-confidence must be high, medium, low or empty "
+              f"(got '{min_conf}').")
+        sys.exit(1)
+
+    # The folder after --build looks positional, so remove it before
+    # deciding which remaining argument names the device.
+    if out_dir is not None:
+        args = [a for a in args if os.path.expanduser(a) != out_dir]
+
+    try:
+        device = resolve_device(args[0] if args else None, role="any",
+                                allow_system=options["allow_system"])
+    except DeviceError as e:
+        print(f"Error: {e}")
         sys.exit(1)
 
     reader = AlignedReader(device)
